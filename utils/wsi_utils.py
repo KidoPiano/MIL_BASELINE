@@ -172,3 +172,62 @@ class SC_MIL_WSI_Dataset(WSI_Dataset):
             return None
         h5_dict = {os.path.basename(h5_path).replace('.h5', ''): h5_path for h5_path in h5_paths_list}
         return h5_dict.get(slide_name, None)
+
+
+class Survival_WSI_Dataset(Dataset):
+    """
+    生存预测专用的 WSI 数据集类
+    完全对齐原作者 WSI_Dataset 的代码风格、变量命名(feat)及健壮性处理逻辑
+    """
+    def __init__(self, dataset_info_csv_path, group):
+        assert group in ['train', 'val', 'test'], 'group must be in [train, val, test]'
+        self.dataset_info_csv_path = dataset_info_csv_path
+        self.dataset_df = pd.read_csv(self.dataset_info_csv_path)
+        
+        # 遵循原作者的列命名逻辑
+        self.slide_path_list = self.dataset_df[group+'_slide_path'].dropna().to_list()
+        
+        # 生存预测需要 event 和 time
+        self.event_list = self.dataset_df[group+'_event'].dropna().to_list()
+        self.time_list = self.dataset_df[group+'_time'].dropna().to_list()
+
+    def __len__(self):
+        return len(self.slide_path_list)
+
+    def __getitem__(self, idx):
+        slide_path = self.slide_path_list[idx]
+        
+        # 生存标签处理为 tensor
+        event = torch.tensor(float(self.event_list[idx]))
+        time = torch.tensor(float(self.time_list[idx]))
+
+        # --- 完全对齐原作者的特征加载逻辑 ---
+        if slide_path.endswith('.h5'):
+            with h5py.File(slide_path, 'r') as h5_file:
+                # 你的 Gigapath 文件 key 是 'features'，这里读出来后命名为 feat
+                feat = h5_file['features'][:]
+                feat = torch.from_numpy(feat)
+        else:
+            feat = torch.load(slide_path)
+            # 处理字典格式 (兼容 TRIDENT 等工具)
+            if isinstance(feat, dict):
+                if 'feats' in feat:
+                    feat = feat['feats']
+                elif 'features' in feat:
+                    feat = feat['features']
+                else:
+                    raise ValueError(f"Unknown dict format in {slide_path}, keys: {list(feat.keys())}")
+        
+        # 处理可能的维度问题 (Batch, N, Dim) -> (N, Dim)
+        if len(feat.shape) == 3:
+            feat = feat.squeeze(0)
+            
+        # 统一返回变量名为 feat, event, time
+        return feat, event, time
+
+    def is_None_Dataset(self):
+        return (self.__len__() == 0)
+    
+    # 生存分析通常不需要 Balanced Sampler (分类才用)，但保留接口一致性
+    def is_with_labels(self):
+        return (len(self.event_list) != 0)

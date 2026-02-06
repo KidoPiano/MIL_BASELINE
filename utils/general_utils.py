@@ -9,12 +9,12 @@ import shutil
 import pandas as pd
 import os
 from .model_utils import save_last_model,save_log
+
 def save_dataset_csv(args):
     dataset_csv_path = args.Dataset.dataset_csv_path
     os.makedirs(args.Logs.now_log_dir, exist_ok=True)
     dst_path = os.path.join(args.Logs.now_log_dir,os.path.basename(dataset_csv_path))
     shutil.copyfile(dataset_csv_path,dst_path)
-    
 
 def print_args(args):
     print(f'Seed Info:{args.General.seed}')
@@ -26,12 +26,10 @@ def print_args(args):
         print(f'Fold Info:{args.Dataset.now_fold}')
     
 def get_time():
-
     tz = pytz.timezone('Asia/Shanghai')
-
     now = datetime.now(tz)
-
     return now.strftime("%Y-%m-%d-%H-%M")
+
 def set_global_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
@@ -43,7 +41,9 @@ def set_global_seed(seed):
     print('set_global_seed:{}'.format(seed))
     
 def init_epoch_info_log():
+    # 修改点 1：增加生存分析专用的 c_index 键
     epoch_info_log = {'epoch':[],'train_loss':[],'val_loss':[],'test_loss':[],
+                      'val_c_index':[], 'test_c_index':[], # 新增
                       'val_acc':[],'val_bacc':[],'val_macro_auc':[],'val_micro_auc':[],'val_weighted_auc':[],
                        'val_macro_f1':[],'val_micro_f1':[],'val_weighted_f1':[],
                        'val_macro_recall':[],'val_micro_recall':[],'val_weighted_recall':[],
@@ -61,23 +61,33 @@ def add_epoch_info_log(epoch_info_log,epoch,train_loss,val_loss,test_loss,val_me
     epoch_info_log['train_loss'].append(train_loss)
     epoch_info_log['val_loss'].append(val_loss)
     epoch_info_log['test_loss'].append(test_loss)
+
+    # 修改点 2：增强鲁棒性，动态处理 metrics 键值对
     if val_metrics == None and test_metrics == None:
         for key in epoch_info_log.keys():
-            if key != 'epoch' and key != 'train_loss' and key != 'val_loss' and key != 'test_loss':
+            if key not in ['epoch', 'train_loss', 'val_loss', 'test_loss']:
                 epoch_info_log[key].append(None)
         return 0
+
     if val_metrics != None:
         for key in val_metrics.keys():
-            epoch_info_log['val_'+key].append(val_metrics[key])
+            log_key = 'val_' + key
+            if log_key not in epoch_info_log:
+                epoch_info_log[log_key] = [None] * (len(epoch_info_log['epoch']) - 1)
+            epoch_info_log[log_key].append(val_metrics[key])
     else:
-        for key in test_metrics.keys():
-            epoch_info_log['val_'+key].append(None)
+        for key in epoch_info_log.keys():
+            if key.startswith('val_'): epoch_info_log[key].append(None)
+
     if test_metrics != None:
         for key in test_metrics.keys():
-            epoch_info_log['test_'+key].append(test_metrics[key])
+            log_key = 'test_' + key
+            if log_key not in epoch_info_log:
+                epoch_info_log[log_key] = [None] * (len(epoch_info_log['epoch']) - 1)
+            epoch_info_log[log_key].append(test_metrics[key])
     else:
-        for key in val_metrics.keys():
-            epoch_info_log['test_'+key].append(None)
+        for key in epoch_info_log.keys():
+            if key.startswith('test_'): epoch_info_log[key].append(None)
         
 def cal_is_stopping(args,epoch_info_log,process_pipeline):
     if process_pipeline == 'Train_Test':
@@ -86,16 +96,21 @@ def cal_is_stopping(args,epoch_info_log,process_pipeline):
         return False
     
     patience = int(args.General.earlystop.patience)
-    print('patience:',patience)
     judge_metric = args.General.earlystop.metric
     
     if epoch_info_log['epoch'][-1] <= patience:
         return False
     if 'val' not in judge_metric:
         judge_metric = 'val_'+judge_metric
+    
+    # 修改点 3：防止 judge_metric 没在初始化中定义的健壮性处理
+    if judge_metric not in epoch_info_log:
+        return False
+
     judge_metric_list = epoch_info_log[judge_metric]
     if judge_metric == 'val_loss':
         judge_metric_list = -np.array(judge_metric_list)
+    
     last_epoch = epoch_info_log['epoch'][-1]
     for i in range(last_epoch,last_epoch-patience,-1):
         if judge_metric_list[last_epoch-patience-1] <= judge_metric_list[i-1]:
@@ -114,32 +129,40 @@ def early_stop(args,epoch_info_log,process_pipeline,epoch,mil_model,best_epoch):
 def merge_k_fold_logs(k_fold_log_dir,process_pipeline):
     fold_dirs = os.listdir(k_fold_log_dir)
     k = len(fold_dirs)
-    k_fold_metrics = {'acc':[],'bacc':[],'macro_auc':[],'micro_auc':[],'weighted_auc':[],
-                        'macro_f1':[],'micro_f1':[],'weighted_f1':[],
-                        'macro_recall':[],'micro_recall':[],'weighted_recall':[],
-                        'macro_pre':[],'micro_pre':[],'weighted_pre':[],
-                        'quadratic_kappa':[],'linear_kappa':[]}
+    
+    # 修改点 4：根据任务类型初始化汇总字典
+    # 先检查其中一个 fold 的 best csv 来确定指标
+    sample_fold = os.path.join(k_fold_log_dir, fold_dirs[0])
+    sample_csv = glob.glob(sample_fold + '/Best*.csv')[0]
+    sample_df = pd.read_csv(sample_csv)
+    
+    # 自动识别列名（排除掉 loss 和 epoch 等）
+    all_cols = sample_df.columns.tolist()
+    is_survival = 'val_c_index' in all_cols
+    
+    if is_survival:
+        k_fold_metrics = {'c_index': []}
+        report_metrics = ['val_c_index'] if process_pipeline == 'Train_Val' else ['test_c_index']
+    else:
+        k_fold_metrics = {'acc':[],'bacc':[],'macro_auc':[],'micro_auc':[],'weighted_auc':[],
+                          'macro_f1':[],'micro_f1':[],'weighted_f1':[],
+                          'macro_recall':[],'micro_recall':[],'weighted_recall':[],
+                          'macro_pre':[],'micro_pre':[],'weighted_pre':[],
+                          'quadratic_kappa':[],'linear_kappa':[]}
+        if process_pipeline == 'Train_Val':
+            report_metrics = ['val_'+m for m in k_fold_metrics.keys()]
+        else:
+            report_metrics = ['test_'+m for m in k_fold_metrics.keys()]
+
     for fold_dir in fold_dirs:
         fold_log_dir = os.path.join(k_fold_log_dir,fold_dir)
         best_log_csv_path = glob.glob(fold_log_dir+'/Best*.csv')[0]
         best_log_df = pd.read_csv(best_log_csv_path)
-        if process_pipeline == 'Train_Val':
-            report_metrics = ['val_acc', 'val_bacc', 'val_macro_auc', 'val_micro_auc', 'val_weighted_auc',
-                              'val_macro_f1', 'val_micro_f1', 'val_weighted_f1',
-                              'val_macro_recall', 'val_micro_recall', 'val_weighted_recall',
-                              'val_macro_pre', 'val_micro_pre', 'val_weighted_pre',
-                              'val_quadratic_kappa', 'val_linear_kappa']
-        else:
-            report_metrics = ['test_acc', 'test_bacc', 'test_macro_auc', 'test_micro_auc', 'test_weighted_auc',
-                              'test_macro_f1', 'test_micro_f1', 'test_weighted_f1',
-                              'test_macro_recall', 'test_micro_recall', 'test_weighted_recall',
-                              'test_macro_pre', 'test_micro_pre', 'test_weighted_pre',
-                              'test_quadratic_kappa', 'test_linear_kappa']
+        
         metrics = best_log_df.loc[0,report_metrics]
         for i,key in enumerate(k_fold_metrics.keys()):
-            k_fold_metrics[key].append(metrics[i])
+            k_fold_metrics[key].append(metrics.iloc[i])
         
-    # calculate the mean and std of the metrics
     k_fold_metrics_mean_std = {}
     for key in k_fold_metrics.keys():
         k_fold_metrics_mean_std[key] = {
@@ -148,8 +171,4 @@ def merge_k_fold_logs(k_fold_log_dir,process_pipeline):
         }
     merge_k_fold_metrics_json_path = os.path.join(k_fold_log_dir,f'merge_{k}_fold_metrics.json')
     with open(merge_k_fold_metrics_json_path,'w') as f:
-        json.dump(k_fold_metrics_mean_std,f)
-            
-        
-            
-        
+        json.dump(k_fold_metrics_mean_std,f, indent=4)

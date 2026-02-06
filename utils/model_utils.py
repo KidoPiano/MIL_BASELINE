@@ -32,8 +32,12 @@ def get_criterion(criterion):
         return torch.nn.CrossEntropyLoss()
     elif criterion == 'bce':
         return torch.nn.BCEWithLogitsLoss()
+    elif criterion == 'cox':
+        # 生存分析通常不直接在这里返回 instance，或者返回 None 由 loop 内部处理
+        # 也可以返回一个 lambda 或自定义函数
+        return "cox" 
     else:
-        raise ValueError(f"Unknown criterion: {criterion}. Supported: 'ce', 'bce'")
+        raise ValueError(f"Unknown criterion: {criterion}. Supported: 'ce', 'bce', 'cox'")
 
 
 def get_optimizer(args,model):
@@ -129,7 +133,13 @@ def dtfd_save_last_model(args,state_dict,last_epoch):
     torch.save(state_dict,save_path)
 
 def save_log(args,epoch_info_log,best_epoch,process_pipeline):
-    log_df = pd.DataFrame(epoch_info_log)
+    # 修正：在转换前，过滤掉长度不一致的无效列
+    max_len = len(epoch_info_log['epoch'])
+    filtered_log = {k: v for k, v in epoch_info_log.items() if len(v) == max_len}
+    
+    # 使用过滤后的字典创建 DataFrame
+    log_df = pd.DataFrame(filtered_log) 
+    # ... 后续保存代码不变 ...
     log_df.to_csv(os.path.join(args.Logs.now_log_dir,f'Log_seed{args.General.seed}_{args.Dataset.DATASET_NAME}_{args.General.MODEL_NAME}.csv'),index=False)
     print('Global Log CSV Saved!')
     if process_pipeline == 'Train_Test':

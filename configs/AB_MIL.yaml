@@ -1,33 +1,35 @@
 General:
     MODEL_NAME: AB_MIL
+    task: survival           # classification or survival
+    grad_acc_steps: 8
     seed: 2024
-    num_classes: 2
+    num_classes: 1            # 生存任务写1,代表风险分数
     num_epochs: 5
-    device: 1
+    device: 5
     num_workers: 4
-    best_model_metric: macro_auc  
+    best_model_metric: c_index     # 分类任务写macro_auc   生存任务写c_index
     earlystop: 
-        use: False
-        patience: 5
-        metric: macro_auc
+        use: True            #早停开关
+        patience: 5          #早停耐心值，单位是epoch
+        metric: c_index
 
 Dataset:
-    DATASET_NAME: your_dataset_name
-    # to use train-val-test, open dataset_csv_dir
+    DATASET_NAME: Fudan
+    # to use train-val-test, open dataset_csv_dir    
     # to use k-fold train-val/k-fold train-val then test, open dataset_root_dir
     
-    dataset_csv_path: /path/to/your/dataset.csv
-    # dataset_root_dir: /dir/to/your/dataset_dir/
+    dataset_csv_path:         #如果只用一个csv训练，就填这个，把下面的dataset_root_dir注释掉。如果用五折，这里就空着
+    dataset_root_dir: /mnt/net_sda/rst/STPath/MBC_survival_yzy/mbc_/csv_for_train  #用五折，就给出5个csv所在的文件夹路径，程序会自动识别里面的csv进行五折训练
     balanced_sampler:
         use: False
         replacement: True
 
 Logs:
-    log_root_dir: /path/to/your/log_dir/
-
+    log_root_dir: /mnt/net_sda/rst/STPath/MBC_survival_yzy/mbc_/log_dir/MBC/AB_MIL
+# 日志文件夹路径，程序会在这个路径下自动创建以模型名称命名的子文件夹，并将日志按时间保存在其中
 
 Model:
-    in_dim: 1024  # depend on the pt dimensions，such resnet50——>1024 vit_s——>384
+    in_dim: 1536  # depend on the pt dimensions，such resnet50——>1024 vit_s——>384
     L: 512
     D: 128
     dropout: 0.1
@@ -40,7 +42,7 @@ Model:
         adamw_config:
             lr: 0.0002
             weight_decay: 0.00001
-    criterion: ce  
+    criterion: cox  # cox or ce
     scheduler:
         warmup: 2
         which: step  # [step, cosine,multi_step,exponential]
